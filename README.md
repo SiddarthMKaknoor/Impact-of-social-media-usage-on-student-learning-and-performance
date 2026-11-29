@@ -61,3 +61,29 @@ The tests use an in-memory SQLite database and do not touch the local demonstrat
 - CSRF protection is enabled for form submissions.
 - Passwords use Werkzeug's secure password hashing.
 - The weekly report summarizes only records the signed-in student entered or actions they performed in EduConnect.
+
+## Android companion API
+
+The backend exposes consent-managed Android usage synchronization. The app must not send private messages, browsing content or passwords.
+
+1. `POST /api/auth/login` with `{ "email": "...", "password": "..." }`; use the returned Bearer token.
+2. `POST /api/consent` with `{"consent_type":"android_usage_tracking","granted":true}`.
+3. `POST /api/screen-time/sync` with a list of daily package summaries:
+
+```json
+{
+  "usage": [
+    {
+      "recorded_on": "2026-11-29",
+      "package_name": "org.example.app",
+      "app_name": "Example App",
+      "category": "educational",
+      "minutes": 45
+    }
+  ]
+}
+```
+
+Allowed categories are `educational`, `productivity`, `social_media`, `entertainment`, and `other`. API tokens are stored only as SHA-256 hashes, sync is denied without explicit consent, and synchronization activity is audit logged.
+
+Automatic tracking requires a separately built Kotlin Android app using `UsageStatsManager`, the Usage Access permission, periodic `WorkManager` sync, and HTTPS in deployment. Revoking tracking consent or removing the device token must stop synchronization. The Android app must be tested on a real device before production tracking is claimed to work.

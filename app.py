@@ -1,16 +1,18 @@
 import os
+import secrets
+import hashlib
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from flask import Flask, abort, flash, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_from_directory, url_for
 from flask_login import LoginManager, current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import func
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
-from models import AcademicRecord, Announcement, Course, Discussion, Enrollment, MaterialAccess, Reply, Report, StudyMaterial, StudySession, StudyTask, UsageRecord, User, db
+from models import APIToken, AcademicRecord, Announcement, AppUsageCategory, Assignment, AssignmentSubmission, AuditLog, ConsentRecord, Course, Discussion, Enrollment, MaterialAccess, Notification, ParentProfile, ParentStudentRelationship, Quiz, QuizResult, Reply, Report, ScreenTimeRecord, StudyGoal, StudyMaterial, StudySession, StudyTask, TeacherProfile, UsageRecord, User, db, utc_now
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -34,7 +36,7 @@ def create_app(test_config=None):
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     Path(app.config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)
     db.init_app(app)
-    CSRFProtect(app)
+    csrf = CSRFProtect(app)
 
     login_manager = LoginManager()
     login_manager.login_view = "login"
@@ -59,7 +61,7 @@ def create_app(test_config=None):
     with app.app_context():
         db.create_all()
 
-    register_routes(app)
+    register_routes(app, csrf)
 
     @app.cli.command("seed-demo")
     def seed_demo():
@@ -110,7 +112,26 @@ def can_manage_course(course):
     return current_user.role == "admin" or course.teacher_id == current_user.id
 
 
-def register_routes(app):
+def api_token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def authenticated_api_user():
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return None
+    token = auth[7:].strip()
+    if not token:
+        return None
+    api_token = APIToken.query.filter_by(token_hash=api_token_hash(token)).first()
+    if not api_token:
+        return None
+    api_token.last_used_at = utc_now()
+    db.session.commit()
+    return db.session.get(User, api_token.user_id)
+
+
+def register_routes(app, csrf):
     @app.route("/")
     def home():
         courses = Course.query.order_by(Course.name).limit(3).all()
@@ -121,27 +142,58 @@ def register_routes(app):
         if current_user.is_authenticated:
             return redirect(url_for("dashboard"))
         if request.method == "POST":
+            account_type = request.form.get("account_type", "student")
             name = request.form.get("name", "").strip()
             email = request.form.get("email", "").strip().lower()
             student_id = request.form.get("student_id", "").strip()
             department = request.form.get("department", "").strip()
             semester = request.form.get("semester", "").strip()
             password = request.form.get("password", "")
-            if not all((name, email, student_id, department, semester, password)):
-                flash("Complete every field to create your student account.", "error")
+            institution = request.form.get("institution", "").strip()
+            teacher_id = request.form.get("teacher_id", "").strip()
+            subjects = request.form.get("subjects", "").strip()
+            contact = request.form.get("contact", "").strip()
+            if account_type not in {"student", "teacher", "parent"}:
+                flash("Choose a valid account type.", "error")
+            elif not all((name, email, password)):
+                flash("Complete the required account fields.", "error")
+            elif account_type == "student" and not all((student_id, department, semester)):
+                flash("Complete every student registration field.", "error")
+            elif account_type == "teacher" and not all((institution, teacher_id, department)):
+                flash("Complete every teacher verification field.", "error")
             elif len(password) < 10:
                 flash("Use a password with at least 10 characters.", "error")
-            elif User.query.filter((User.email == email) | (User.student_id == student_id)).first():
+            elif User.query.filter_by(email=email).first() or (account_type == "student" and User.query.filter_by(student_id=student_id).first()):
                 flash("That email or student ID is already registered.", "error")
             else:
-                user = User(name=name, email=email, student_id=student_id, department=department,
-                            semester=semester, role="student", password_hash=generate_password_hash(password))
+                user = User(name=name, email=email,
+                            student_id=student_id if account_type == "student" else None,
+                            department=department if account_type in {"student", "teacher"} else None,
+                            semester=semester if account_type == "student" else None,
+                            role=account_type, password_hash=generate_password_hash(password))
                 db.session.add(user)
+                db.session.flush()
+                if account_type == "teacher":
+                    db.session.add(TeacherProfile(user_id=user.id, institution=institution,
+                                                  teacher_id=teacher_id, department=department,
+                                                  subjects_handled=subjects, verified=False))
+                elif account_type == "parent":
+                    db.session.add(ParentProfile(user_id=user.id, contact=contact))
                 db.session.commit()
-                login_user(user)
-                flash("Your account is ready. Welcome to EduConnect.", "success")
+                if account_type == "teacher":
+                    flash("Teacher account created. It will work after administrator verification.", "success")
+                elif account_type == "parent":
+                    login_user(user)
+                    flash("Your parent account is ready. Link a child to continue.", "success")
+                    return redirect(url_for("parent_dashboard"))
+                else:
+                    login_user(user)
+                    flash("Your account is ready. Welcome to EduConnect.", "success")
                 return redirect(url_for("dashboard"))
-        return render_template("auth.html", mode="register")
+        account_type = request.args.get("role", "student")
+        if account_type not in {"student", "teacher", "parent"}:
+            account_type = "student"
+        return render_template("auth.html", mode="register", account_type=account_type)
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
@@ -154,9 +206,109 @@ def register_routes(app):
             if not user or not user.active or not check_password_hash(user.password_hash, password):
                 flash("Email or password was not recognized.", "error")
             else:
+                if user.role == "teacher":
+                    profile = TeacherProfile.query.filter_by(user_id=user.id).first()
+                    if profile and not profile.verified:
+                        flash("Your teacher account is awaiting administrator verification.", "error")
+                        return redirect(url_for("login"))
                 login_user(user)
                 return redirect(url_for("dashboard"))
         return render_template("auth.html", mode="login")
+
+    @csrf.exempt
+    @app.post("/api/auth/login")
+    def api_login():
+        data = request.get_json(silent=True) or {}
+        email = str(data.get("email", "")).strip().lower()
+        password = str(data.get("password", ""))
+        user = User.query.filter_by(email=email).first()
+        if not user or not user.active or not check_password_hash(user.password_hash, password):
+            return jsonify({"error": "Invalid credentials"}), 401
+        if user.role not in {"student", "teacher", "parent"}:
+            return jsonify({"error": "This account type cannot use the API"}), 403
+        if user.role == "teacher":
+            profile = TeacherProfile.query.filter_by(user_id=user.id).first()
+            if profile and not profile.verified:
+                return jsonify({"error": "Teacher verification is required"}), 403
+        token = secrets.token_urlsafe(32)
+        db.session.add(APIToken(user_id=user.id, token_hash=api_token_hash(token)))
+        db.session.commit()
+        return jsonify({
+            "token": token,
+            "user": {"id": user.id, "name": user.name, "role": user.role, "student_id": user.student_id},
+        }), 201
+
+    @csrf.exempt
+    @app.post("/api/consent")
+    def api_consent():
+        user = authenticated_api_user()
+        if not user or user.role != "student":
+            return jsonify({"error": "A valid student API token is required"}), 401
+        data = request.get_json(silent=True) or {}
+        consent_type = str(data.get("consent_type", "")).strip()
+        granted = data.get("granted")
+        if consent_type not in {"android_usage_tracking", "teacher_usage_access", "parent_usage_access"} or not isinstance(granted, bool):
+            return jsonify({"error": "Provide a valid consent type and granted boolean"}), 400
+        record = ConsentRecord.query.filter_by(student_id=user.id, consent_type=consent_type).order_by(ConsentRecord.id.desc()).first()
+        if not record:
+            record = ConsentRecord(student_id=user.id, consent_type=consent_type)
+        record.granted = granted
+        record.granted_at = utc_now() if granted else record.granted_at
+        record.revoked_at = utc_now() if not granted else None
+        record.details = "Consent managed from the EduConnect Android companion."
+        db.session.add(record)
+        db.session.commit()
+        return jsonify({"consent_type": consent_type, "granted": granted})
+
+    @csrf.exempt
+    @app.post("/api/screen-time/sync")
+    def api_sync_screen_time():
+        user = authenticated_api_user()
+        if not user or user.role != "student":
+            return jsonify({"error": "A valid student API token is required"}), 401
+        consent = ConsentRecord.query.filter_by(student_id=user.id,
+                                                consent_type="android_usage_tracking",
+                                                granted=True).first()
+        if not consent:
+            return jsonify({"error": "Android usage consent is not granted"}), 403
+        data = request.get_json(silent=True) or {}
+        rows = data.get("usage")
+        if not isinstance(rows, list) or len(rows) > 500:
+            return jsonify({"error": "usage must be a list containing no more than 500 entries"}), 400
+        allowed_categories = {"educational", "productivity", "social_media", "entertainment", "other"}
+        saved = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                return jsonify({"error": "Each usage entry must be an object"}), 400
+            try:
+                recorded_on = date.fromisoformat(str(row["recorded_on"]))
+                package_name = str(row["package_name"]).strip()[:180]
+                app_name = str(row.get("app_name", package_name)).strip()[:120]
+                category = str(row["category"]).strip()
+                minutes = int(row["minutes"])
+            except (KeyError, TypeError, ValueError):
+                return jsonify({"error": "Invalid usage entry"}), 400
+            if (not package_name or not app_name or category not in allowed_categories
+                    or not 1 <= minutes <= 1440 or recorded_on > date.today()):
+                return jsonify({"error": "Usage entry contains invalid values"}), 400
+            record = ScreenTimeRecord.query.filter_by(student_id=user.id,
+                                                      recorded_on=recorded_on,
+                                                      package_name=package_name).first()
+            if record:
+                record.app_name = app_name
+                record.category = category
+                record.minutes = minutes
+                record.synced_at = utc_now()
+            else:
+                db.session.add(ScreenTimeRecord(student_id=user.id, recorded_on=recorded_on,
+                                                package_name=package_name, app_name=app_name,
+                                                category=category, minutes=minutes))
+            saved += 1
+        db.session.add(AuditLog(actor_id=user.id, subject_user_id=user.id,
+                                action="android_usage_synced",
+                                details=f"{saved} usage summaries received"))
+        db.session.commit()
+        return jsonify({"saved": saved, "synced_at": utc_now().isoformat()})
 
     @app.route("/logout", methods=["POST"])
     @login_required
@@ -170,6 +322,8 @@ def register_routes(app):
     def dashboard():
         if current_user.role == "teacher":
             return redirect(url_for("teacher_dashboard"))
+        if current_user.role == "parent":
+            return redirect(url_for("parent_dashboard"))
         if current_user.role == "admin":
             return redirect(url_for("admin_dashboard"))
         today = date.today()
@@ -179,10 +333,70 @@ def register_routes(app):
         discussions = Discussion.query.filter_by(status="active").order_by(Discussion.created_at.desc()).limit(4).all()
         usage_total = db.session.query(func.coalesce(func.sum(UsageRecord.minutes), 0)).filter_by(user_id=current_user.id, recorded_on=today).scalar()
         enrolled_ids = {enrollment.course_id for enrollment in current_user.enrollments}
+        pending_links = ParentStudentRelationship.query.filter_by(student_id=current_user.id,
+                                                                  status="pending").all()
         return render_template("dashboard.html", tasks=tasks, announcements=announcements,
                        discussions=discussions, today_usage=usage_total,
                        all_courses=Course.query.order_by(Course.name).all(), enrolled_ids=enrolled_ids,
-                       now_date=today.strftime("%A, %B %d"))
+                       now_date=today.strftime("%A, %B %d"), pending_links=pending_links)
+
+    @app.route("/parent", methods=["GET", "POST"])
+    @role_required("parent")
+    def parent_dashboard():
+        if request.method == "POST":
+            student_id = request.form.get("student_id", "").strip()
+            student = User.query.filter_by(student_id=student_id, role="student").first() if student_id else None
+            if not student:
+                flash("No student account matches that Student ID.", "error")
+            else:
+                existing = ParentStudentRelationship.query.filter_by(parent_id=current_user.id,
+                                                                     student_id=student.id).first()
+                if existing:
+                    flash("A linking request already exists for this student.", "info")
+                else:
+                    db.session.add(ParentStudentRelationship(parent_id=current_user.id,
+                                                              student_id=student.id,
+                                                              status="pending",
+                                                              invite_token=secrets.token_urlsafe(32)))
+                    db.session.commit()
+                    flash("Child-link request sent. The student must approve it.", "success")
+        relationships = ParentStudentRelationship.query.filter_by(parent_id=current_user.id).order_by(
+            ParentStudentRelationship.created_at.desc()).all()
+        linked_students = [relationship.student for relationship in relationships if relationship.status == "approved"]
+        child_usage = {}
+        for relationship in relationships:
+            if relationship.status != "approved":
+                continue
+            parent_consent = ConsentRecord.query.filter_by(
+                student_id=relationship.student_id,
+                consent_type="parent_usage_access",
+                granted=True,
+            ).first()
+            if parent_consent:
+                child_usage[relationship.student_id] = ScreenTimeRecord.query.filter_by(
+                    student_id=relationship.student_id).order_by(
+                        ScreenTimeRecord.recorded_on.desc()).limit(7).all()
+        return render_template("parent.html", relationships=relationships,
+                               linked_students=linked_students, child_usage=child_usage)
+
+    @app.post("/relationships/<int:relationship_id>/<decision>")
+    @role_required("student")
+    def decide_relationship(relationship_id, decision):
+        relationship = db.get_or_404(ParentStudentRelationship, relationship_id)
+        if relationship.student_id != current_user.id or decision not in {"approve", "reject"}:
+            abort(403)
+        if decision == "approve":
+            relationship.status = "approved"
+            relationship.approved_at = utc_now()
+            db.session.add(AuditLog(actor_id=current_user.id, subject_user_id=current_user.id,
+                                    action="parent_link_approved",
+                                    details=f"Parent user {relationship.parent_id} linked"))
+            flash("Parent account linked.", "success")
+        else:
+            relationship.status = "rejected"
+            flash("Parent-link request rejected.", "info")
+        db.session.commit()
+        return redirect(url_for("dashboard"))
 
     @app.post("/courses/<int:course_id>/join")
     @role_required("student")
@@ -375,7 +589,13 @@ def register_routes(app):
             except ValueError:
                 flash("Check the platform, purpose, date, category and time (1 to 1440 minutes).", "error")
         entries = UsageRecord.query.filter_by(user_id=current_user.id).order_by(UsageRecord.recorded_on.desc(), UsageRecord.id.desc()).limit(20).all()
-        return render_template("usage.html", entries=entries)
+        synced_entries = ScreenTimeRecord.query.filter_by(student_id=current_user.id).order_by(
+            ScreenTimeRecord.synced_at.desc(), ScreenTimeRecord.recorded_on.desc()).limit(20).all()
+        consent = ConsentRecord.query.filter_by(student_id=current_user.id,
+                                                consent_type="android_usage_tracking").order_by(
+                                                    ConsentRecord.id.desc()).first()
+        return render_template("usage.html", entries=entries, synced_entries=synced_entries,
+                               tracking_consent=consent)
 
     @app.route("/reports", methods=["GET", "POST"])
     @role_required("student")
@@ -444,6 +664,9 @@ def register_routes(app):
     @app.route("/teacher", methods=["GET", "POST"])
     @role_required("teacher")
     def teacher_dashboard():
+        profile = TeacherProfile.query.filter_by(user_id=current_user.id).first()
+        if profile and not profile.verified:
+            abort(403)
         courses = Course.query.filter_by(teacher_id=current_user.id).order_by(Course.name).all()
         if request.method == "POST":
             title = request.form.get("title", "").strip()
@@ -466,7 +689,17 @@ def register_routes(app):
     def admin_dashboard():
         if request.method == "POST":
             action = request.form.get("action")
-            if action == "course":
+            if action == "verify_teacher":
+                user = db.session.get(User, request.form.get("user_id", type=int))
+                profile = TeacherProfile.query.filter_by(user_id=user.id).first() if user else None
+                if profile:
+                    profile.verified = True
+                    profile.verified_at = utc_now()
+                    db.session.add(AuditLog(actor_id=current_user.id, subject_user_id=user.id,
+                                            action="teacher_verified"))
+                    db.session.commit()
+                    flash("Teacher account verified.", "success")
+            elif action == "course":
                 name = request.form.get("name", "").strip()
                 code = request.form.get("code", "").strip().upper()
                 description = request.form.get("description", "").strip()
@@ -491,7 +724,7 @@ def register_routes(app):
             elif action == "user":
                 user = db.session.get(User, request.form.get("user_id", type=int))
                 role = request.form.get("role")
-                if not user or role not in {"student", "teacher", "admin"} or user.id == current_user.id:
+                if not user or role not in {"student", "teacher", "parent", "admin"} or user.id == current_user.id:
                     flash("That account change is not allowed.", "error")
                 else:
                     user.role = role
@@ -518,8 +751,10 @@ def register_routes(app):
         reports = Report.query.filter_by(status="open").order_by(Report.created_at.desc()).all()
         stats = {"users": User.query.count(), "courses": Course.query.count(),
                  "materials": StudyMaterial.query.count(), "discussions": Discussion.query.count()}
+        pending_teacher_profiles = TeacherProfile.query.filter_by(verified=False).all()
         return render_template("admin.html", users=users, teachers=teachers, courses=courses,
-                       materials=materials, reports=reports, stats=stats)
+                       materials=materials, reports=reports, stats=stats,
+                       pending_teacher_profiles=pending_teacher_profiles)
 
 
 app = create_app()

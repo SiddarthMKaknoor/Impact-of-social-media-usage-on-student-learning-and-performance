@@ -5,11 +5,21 @@
   <div class="auth-story"><p class="eyebrow"><span class="eyebrow-dot"></span> Your learning space</p><h1>{{ 'A place to learn' if mode == 'register' else 'Good to have' }}<br><em>{{ 'together.' if mode == 'register' else 'you back.' }}</em></h1><p>Resources, conversations and small habits that help your learning feel more connected.</p><div class="auth-quote"><span>“</span><p>Make space for the things that move your learning forward.</p></div></div>
   <div class="auth-panel"><div class="auth-panel-heading"><span class="auth-icon"><i class="fa-solid {{ 'fa-user-plus' if mode == 'register' else 'fa-arrow-right-to-bracket' }}"></i></span><div><p class="eyebrow">{{ 'GET STARTED' if mode == 'register' else 'MEMBER ACCESS' }}</p><h2>{{ 'Create an account' if mode == 'register' else 'Log in to EduConnect' }}</h2></div></div>
     <form method="post" class="form-stack"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="account_type" value="{{ account_type }}">
       {% if mode == 'register' %}
         <label>Full name<input name="name" autocomplete="name" maxlength="100" required placeholder="Your name"></label>
         <label>Email address<input name="email" type="email" autocomplete="email" maxlength="160" required placeholder="you@college.edu"></label>
-        <div class="form-row"><label>Student ID<input name="student_id" maxlength="40" required placeholder="e.g. STU-1042"></label><label>Semester<input name="semester" maxlength="30" required placeholder="e.g. 4th"></label></div>
-        <label>Department<input name="department" maxlength="100" required placeholder="e.g. Life Sciences"></label>
+        {% if account_type == 'student' %}
+          <div class="form-row"><label>Student ID<input name="student_id" maxlength="40" required placeholder="e.g. STU-1042"></label><label>Semester<input name="semester" maxlength="30" required placeholder="e.g. 4th"></label></div>
+          <label>Department<input name="department" maxlength="100" required placeholder="e.g. Life Sciences"></label>
+          <label>Institution<input name="institution" maxlength="160" placeholder="College or institution"></label>
+        {% elif account_type == 'teacher' %}
+          <label>Institution<input name="institution" maxlength="160" required placeholder="College or institution"></label>
+          <div class="form-row"><label>Teacher ID<input name="teacher_id" maxlength="40" required placeholder="Teacher identifier"></label><label>Department<input name="department" maxlength="100" required placeholder="Department"></label></div>
+          <label>Subjects handled<input name="subjects" maxlength="300" placeholder="Mathematics, Physics"></label>
+        {% else %}
+          <label>Contact information<input name="contact" maxlength="40" placeholder="Phone number"></label>
+        {% endif %}
       {% else %}
         <label>Email address<input name="email" type="email" autocomplete="username" required placeholder="you@college.edu"></label>
       {% endif %}
@@ -17,6 +27,9 @@
       <button class="button button-primary button-full" type="submit">{{ 'Create student account' if mode == 'register' else 'Log in' }} <i class="fa-solid fa-arrow-right"></i></button>
     </form>
     <p class="auth-switch">{{ 'Already registered?' if mode == 'register' else 'New to EduConnect?' }} <a href="{{ url_for('login' if mode == 'register' else 'register') }}">{{ 'Log in' if mode == 'register' else 'Create an account' }}</a></p>
+    {% if mode == 'register' %}
+      <p class="auth-switch">Register as <a href="{{ url_for('register', role='student') }}">Student</a> · <a href="{{ url_for('register', role='teacher') }}">Teacher</a> · <a href="{{ url_for('register', role='parent') }}">Parent</a></p>
+    {% endif %}
   </div>
 </section>
 {% endblock %}

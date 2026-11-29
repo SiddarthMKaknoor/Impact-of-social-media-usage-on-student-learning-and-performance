@@ -22,6 +22,8 @@
           <a href="{{ url_for('dashboard') }}">Overview</a><a href="{{ url_for('materials') }}">Materials</a><a href="{{ url_for('discussions') }}">Forum</a><a href="{{ url_for('planner') }}">Planner</a><a href="{{ url_for('usage') }}">Usage</a><a href="{{ url_for('reports') }}">Reports</a>
         {% elif current_user.role == 'teacher' %}
           <a href="{{ url_for('teacher_dashboard') }}">Teaching space</a><a href="{{ url_for('materials') }}">Materials</a><a href="{{ url_for('discussions') }}">Forum</a>
+        {% elif current_user.role == 'parent' %}
+          <a href="{{ url_for('parent_dashboard') }}">My child</a><a href="{{ url_for('discussions') }}">Community</a>
         {% else %}
           <a href="{{ url_for('admin_dashboard') }}">Administration</a><a href="{{ url_for('materials') }}">Materials</a><a href="{{ url_for('discussions') }}">Forum</a>
         {% endif %}

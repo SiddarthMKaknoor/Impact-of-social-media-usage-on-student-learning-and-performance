@@ -31,6 +31,58 @@ class User(UserMixin, db.Model):
         return self.active
 
 
+class TeacherProfile(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    institution = db.Column(db.String(160), nullable=False, default="")
+    teacher_id = db.Column(db.String(40), nullable=False, default="")
+    department = db.Column(db.String(100), nullable=False, default="")
+    subjects_handled = db.Column(db.Text, nullable=False, default="")
+    verified = db.Column(db.Boolean, nullable=False, default=False)
+    verified_at = db.Column(db.DateTime)
+    user = db.relationship("User", foreign_keys=[user_id])
+
+
+class ParentProfile(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    contact = db.Column(db.String(40), nullable=False, default="")
+    user = db.relationship("User", foreign_keys=[user_id])
+
+
+class ParentStudentRelationship(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    parent_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    status = db.Column(db.String(20), nullable=False, default="pending")
+    invite_token = db.Column(db.String(64), unique=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    approved_at = db.Column(db.DateTime)
+    parent = db.relationship("User", foreign_keys=[parent_id])
+    student = db.relationship("User", foreign_keys=[student_id])
+    __table_args__ = (db.UniqueConstraint("parent_id", "student_id", name="uq_parent_student"),)
+
+
+class ConsentRecord(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    consent_type = db.Column(db.String(40), nullable=False)
+    granted = db.Column(db.Boolean, nullable=False, default=False)
+    granted_at = db.Column(db.DateTime)
+    revoked_at = db.Column(db.DateTime)
+    details = db.Column(db.Text, nullable=False, default="")
+    student = db.relationship("User", foreign_keys=[student_id])
+
+
+class AuditLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    actor_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), index=True)
+    subject_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), index=True)
+    action = db.Column(db.String(80), nullable=False)
+    details = db.Column(db.Text, nullable=False, default="")
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+
+
 class Course(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False)
@@ -158,3 +210,96 @@ class Report(db.Model):
     status = db.Column(db.String(20), nullable=False, default="open")
     created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
     reporter = db.relationship("User", foreign_keys=[reporter_id])
+
+
+class AppUsageCategory(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    package_name = db.Column(db.String(180), unique=True, nullable=False, index=True)
+    category = db.Column(db.String(30), nullable=False)
+    display_name = db.Column(db.String(120), nullable=False)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+
+
+class ScreenTimeRecord(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    recorded_on = db.Column(db.Date, nullable=False, index=True)
+    package_name = db.Column(db.String(180), nullable=False)
+    app_name = db.Column(db.String(120), nullable=False)
+    category = db.Column(db.String(30), nullable=False)
+    minutes = db.Column(db.Integer, nullable=False)
+    source = db.Column(db.String(30), nullable=False, default="android")
+    synced_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    __table_args__ = (
+        db.UniqueConstraint("student_id", "recorded_on", "package_name", name="uq_screen_time_day_app"),
+        db.Index("ix_screen_time_student_date", "student_id", "recorded_on"),
+    )
+
+
+class StudyGoal(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = db.Column(db.String(100), nullable=False)
+    target_minutes = db.Column(db.Integer, nullable=False)
+    goal_date = db.Column(db.Date, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+
+
+class Assignment(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    course_id = db.Column(db.Integer, db.ForeignKey("course.id", ondelete="CASCADE"), nullable=False, index=True)
+    teacher_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    title = db.Column(db.String(180), nullable=False)
+    instructions = db.Column(db.Text, default="")
+    due_date = db.Column(db.Date, nullable=False)
+    max_marks = db.Column(db.Float, nullable=False, default=100)
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+
+
+class AssignmentSubmission(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    assignment_id = db.Column(db.Integer, db.ForeignKey("assignment.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    submitted_at = db.Column(db.DateTime)
+    status = db.Column(db.String(20), nullable=False, default="pending")
+    marks = db.Column(db.Float)
+    feedback = db.Column(db.Text, default="")
+    __table_args__ = (db.UniqueConstraint("assignment_id", "student_id", name="uq_assignment_submission"),)
+
+
+class Quiz(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    course_id = db.Column(db.Integer, db.ForeignKey("course.id", ondelete="CASCADE"), nullable=False, index=True)
+    teacher_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    title = db.Column(db.String(180), nullable=False)
+    max_marks = db.Column(db.Float, nullable=False, default=100)
+    quiz_date = db.Column(db.Date, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+
+
+class QuizResult(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    quiz_id = db.Column(db.Integer, db.ForeignKey("quiz.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    marks = db.Column(db.Float, nullable=False)
+    recorded_by = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    recorded_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    __table_args__ = (db.UniqueConstraint("quiz_id", "student_id", name="uq_quiz_result"),)
+
+
+class Notification(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = db.Column(db.String(180), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    read_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+
+
+class APIToken(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    name = db.Column(db.String(80), nullable=False, default="Android companion")
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    last_used_at = db.Column(db.DateTime)

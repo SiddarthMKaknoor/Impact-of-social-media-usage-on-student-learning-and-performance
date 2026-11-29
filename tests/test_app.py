@@ -6,7 +6,7 @@ import tempfile
 from werkzeug.security import generate_password_hash
 
 from app import create_app
-from models import Announcement, Course, Discussion, MaterialAccess, Report, StudySession, StudyTask, StudyMaterial, UsageRecord, User, db
+from models import Announcement, ConsentRecord, Course, Discussion, MaterialAccess, ParentStudentRelationship, Report, ScreenTimeRecord, StudySession, StudyTask, StudyMaterial, TeacherProfile, UsageRecord, User, db
 
 
 class EduConnectTestCase(unittest.TestCase):
@@ -197,6 +197,87 @@ class EduConnectTestCase(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(db.session.get(Report, report_id).status, "resolved")
             self.assertEqual(db.session.get(Discussion, discussion_id).status, "active")
+
+    def test_teacher_registration_requires_verification(self):
+        response = self.client.post("/register", data={
+            "account_type": "teacher",
+            "name": "New Teacher",
+            "email": "new-teacher@example.test",
+            "institution": "Demo College",
+            "teacher_id": "T-101",
+            "department": "Science",
+            "subjects": "Biology",
+            "password": "TeacherPass123",
+        }, follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        with self.app.app_context():
+            user = User.query.filter_by(email="new-teacher@example.test").one()
+            profile = TeacherProfile.query.filter_by(user_id=user.id).one()
+            self.assertFalse(profile.verified)
+        login = self.client.post("/login", data={
+            "email": "new-teacher@example.test", "password": "TeacherPass123"
+        }, follow_redirects=True)
+        self.assertIn(b"awaiting administrator verification", login.data)
+
+    def test_android_api_requires_consent_and_syncs_usage(self):
+        self.register_student()
+        login = self.client.post("/api/auth/login", json={
+            "email": "student@example.test",
+            "password": "StudentPass123",
+        })
+        self.assertEqual(login.status_code, 201)
+        token = login.get_json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        denied = self.client.post("/api/screen-time/sync", headers=headers, json={
+            "usage": [{"recorded_on": date.today().isoformat(), "package_name": "com.example.study",
+                       "app_name": "Study App", "category": "educational", "minutes": 45}],
+        })
+        self.assertEqual(denied.status_code, 403)
+
+        consent = self.client.post("/api/consent", headers=headers, json={
+            "consent_type": "android_usage_tracking",
+            "granted": True,
+        })
+        self.assertEqual(consent.status_code, 200)
+        synced = self.client.post("/api/screen-time/sync", headers=headers, json={
+            "usage": [{"recorded_on": date.today().isoformat(), "package_name": "com.example.study",
+                       "app_name": "Study App", "category": "educational", "minutes": 45}],
+        })
+        self.assertEqual(synced.status_code, 200)
+        with self.app.app_context():
+            self.assertEqual(ConsentRecord.query.count(), 1)
+            record = ScreenTimeRecord.query.one()
+            self.assertEqual(record.minutes, 45)
+            self.assertEqual(record.category, "educational")
+
+    def test_parent_child_link_requires_student_approval(self):
+        self.register_student()
+        with self.app.app_context():
+            student = User.query.filter_by(email="student@example.test").one()
+            student_id = student.id
+        self.client.post("/logout")
+        self.client.post("/register", data={
+            "account_type": "parent",
+            "name": "Parent User",
+            "email": "parent@example.test",
+            "contact": "555-0100",
+            "password": "ParentPass123",
+        })
+        self.client.post("/parent", data={"student_id": "S-100"})
+        with self.app.app_context():
+            relationship = ParentStudentRelationship.query.one()
+            relationship_id = relationship.id
+            self.assertEqual(relationship.status, "pending")
+        self.client.post("/logout")
+        self.client.post("/login", data={
+            "email": "student@example.test", "password": "StudentPass123"
+        })
+        self.client.post(f"/relationships/{relationship_id}/approve")
+        with self.app.app_context():
+            relationship = db.session.get(ParentStudentRelationship, relationship_id)
+            self.assertEqual(relationship.status, "approved")
+            self.assertEqual(student_id, relationship.student_id)
 
 
 if __name__ == "__main__":
