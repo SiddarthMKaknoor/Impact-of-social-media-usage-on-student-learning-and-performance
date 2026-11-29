@@ -1,0 +1,203 @@
+import unittest
+from datetime import date
+from io import BytesIO
+import tempfile
+
+from werkzeug.security import generate_password_hash
+
+from app import create_app
+from models import Announcement, Course, Discussion, MaterialAccess, Report, StudySession, StudyTask, StudyMaterial, UsageRecord, User, db
+
+
+class EduConnectTestCase(unittest.TestCase):
+    def setUp(self):
+        self.upload_dir = tempfile.TemporaryDirectory()
+        self.app = create_app({
+            "TESTING": True,
+            "WTF_CSRF_ENABLED": False,
+            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+            "UPLOAD_FOLDER": self.upload_dir.name,
+            "SECRET_KEY": "test-only-key",
+        })
+        self.client = self.app.test_client()
+        with self.app.app_context():
+            db.drop_all()
+            db.create_all()
+
+    def tearDown(self):
+        with self.app.app_context():
+            db.session.remove()
+            db.drop_all()
+        self.upload_dir.cleanup()
+
+    def register_student(self, email="student@example.test", student_id="S-100"):
+        return self.client.post("/register", data={
+            "name": "Taylor Student",
+            "email": email,
+            "student_id": student_id,
+            "department": "Science",
+            "semester": "2",
+            "password": "StudentPass123",
+        }, follow_redirects=True)
+
+    def add_user(self, email, role):
+        with self.app.app_context():
+            user = User(name=role.title(), email=email, role=role,
+                        password_hash=generate_password_hash("AccountPass123"))
+            db.session.add(user)
+            db.session.commit()
+            return user.id
+
+    def test_registration_creates_student_and_dashboard(self):
+        response = self.register_student()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Taylor", response.data)
+        with self.app.app_context():
+            user = User.query.filter_by(email="student@example.test").one()
+            self.assertEqual(user.role, "student")
+            self.assertNotEqual(user.password_hash, "StudentPass123")
+
+    def test_login_and_role_restrictions(self):
+        self.add_user("teacher@example.test", "teacher")
+        response = self.client.post("/login", data={
+            "email": "teacher@example.test", "password": "AccountPass123"
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.client.get("/planner").status_code, 403)
+        self.assertEqual(self.client.get("/teacher").status_code, 200)
+
+    def test_usage_record_is_saved_and_student_only(self):
+        self.register_student()
+        response = self.client.post("/usage", data={
+            "platform": "YouTube", "minutes": "35", "category": "academic",
+            "purpose": "Lecture review", "recorded_on": date.today().isoformat(),
+        }, follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        with self.app.app_context():
+            record = UsageRecord.query.one()
+            self.assertEqual(record.minutes, 35)
+            self.assertEqual(record.category, "academic")
+        self.client.post("/logout")
+        self.add_user("teacher@example.test", "teacher")
+        self.client.post("/login", data={"email": "teacher@example.test", "password": "AccountPass123"})
+        self.assertEqual(self.client.get("/usage").status_code, 403)
+
+    def test_task_data_is_owner_scoped(self):
+        self.register_student()
+        self.client.post("/planner", data={
+            "title": "Read chapter", "subject": "Biology", "due_date": date.today().isoformat()
+        })
+        with self.app.app_context():
+            task_id = StudyTask.query.one().id
+        self.client.post("/logout")
+        self.register_student("other@example.test", "S-200")
+        response = self.client.post(f"/planner/{task_id}/toggle")
+        self.assertEqual(response.status_code, 403)
+        with self.app.app_context():
+            self.assertFalse(db.session.get(StudyTask, task_id).completed)
+
+    def test_pdf_upload_rejects_non_pdf_signature(self):
+        self.register_student()
+        response = self.client.post("/materials", data={
+            "title": "Not really a PDF",
+            "description": "Validation check",
+            "file": (BytesIO(b"plain text"), "notes.pdf"),
+        }, content_type="multipart/form-data", follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"valid PDF", response.data)
+
+    def test_reports_are_available_to_student(self):
+        self.register_student()
+        response = self.client.get("/reports")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Social media usage", response.data)
+        self.assertIn(b"self-reported observations", response.data)
+
+    def test_pdf_upload_and_authorized_download(self):
+        self.register_student()
+        response = self.client.post("/materials", data={
+            "title": "Lecture notes",
+            "description": "Week one",
+            "file": (BytesIO(b"%PDF-1.4\nexample"), "lecture.pdf"),
+        }, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 302)
+        with self.app.app_context():
+            material = StudyMaterial.query.one()
+            material_id = material.id
+        download = self.client.get(f"/materials/{material_id}/download")
+        self.assertEqual(download.status_code, 200)
+        self.assertTrue(download.data.startswith(b"%PDF-"))
+        download.close()
+        with self.app.app_context():
+            self.assertEqual(StudyMaterial.query.one().access_count, 1)
+            self.assertEqual(MaterialAccess.query.count(), 1)
+
+    def test_study_minutes_are_saved_and_reported(self):
+        self.register_student()
+        self.client.post("/planner", data={
+            "title": "Review chapter", "subject": "Biology", "due_date": date.today().isoformat()
+        })
+        with self.app.app_context():
+            task_id = StudyTask.query.one().id
+        self.client.post(f"/planner/{task_id}/toggle", data={"minutes": "42"})
+        with self.app.app_context():
+            session = StudySession.query.one()
+            self.assertEqual(session.minutes, 42)
+            self.assertTrue(db.session.get(StudyTask, task_id).completed)
+        report = self.client.get("/reports")
+        self.assertEqual(report.status_code, 200)
+        self.assertIn(b"42", report.data)
+
+    def test_teacher_can_publish_course_announcement(self):
+        teacher_id = self.add_user("teacher@example.test", "teacher")
+        with self.app.app_context():
+            db.session.add(Course(name="Biology", code="BIO-201", teacher_id=teacher_id))
+            db.session.commit()
+            course_id = Course.query.one().id
+        self.client.post("/login", data={"email": "teacher@example.test", "password": "AccountPass123"})
+        response = self.client.post("/teacher", data={
+            "course_id": str(course_id), "title": "Reading", "body": "Review chapter one."
+        })
+        self.assertEqual(response.status_code, 302)
+        with self.app.app_context():
+            self.assertEqual(Announcement.query.one().title, "Reading")
+
+    def test_admin_can_create_course_and_assign_a_teacher(self):
+        admin_id = self.add_user("admin@example.test", "admin")
+        teacher_id = self.add_user("teacher@example.test", "teacher")
+        self.client.post("/login", data={"email": "admin@example.test", "password": "AccountPass123"})
+        self.assertEqual(self.client.get("/admin").status_code, 200)
+        response = self.client.post("/admin", data={
+            "action": "course", "name": "Research Methods", "code": "RES-110",
+            "description": "Research foundations", "teacher_id": str(teacher_id),
+        })
+        self.assertEqual(response.status_code, 302)
+        with self.app.app_context():
+            course = Course.query.one()
+            self.assertEqual(course.teacher_id, teacher_id)
+            self.assertIsNotNone(db.session.get(User, admin_id))
+
+    def test_discussion_reply_and_report_moderation(self):
+        self.register_student()
+        self.client.post("/discussions", data={
+            "title": "Question", "subject": "Biology", "body": "How does this work?"
+        })
+        with self.app.app_context():
+            discussion_id = Discussion.query.one().id
+        self.client.post(f"/discussions/{discussion_id}", data={"body": "Here is a helpful answer."})
+        self.client.post(f"/discussions/{discussion_id}/report", data={"reason": "Needs review"})
+        with self.app.app_context():
+            self.assertEqual(len(db.session.get(Discussion, discussion_id).replies), 1)
+            report_id = Report.query.one().id
+            self.assertEqual(db.session.get(Discussion, discussion_id).status, "reported")
+        self.client.post("/logout")
+        self.add_user("admin@example.test", "admin")
+        self.client.post("/login", data={"email": "admin@example.test", "password": "AccountPass123"})
+        self.client.post("/admin", data={"action": "moderate", "report_id": str(report_id), "decision": "keep"})
+        with self.app.app_context():
+            self.assertEqual(db.session.get(Report, report_id).status, "resolved")
+            self.assertEqual(db.session.get(Discussion, discussion_id).status, "active")
+
+
+if __name__ == "__main__":
+    unittest.main()

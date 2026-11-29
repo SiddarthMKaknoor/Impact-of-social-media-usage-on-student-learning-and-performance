@@ -1,0 +1,34 @@
+{% extends 'base.html' %}
+{% block title %}Study in good company{% endblock %}
+{% block content %}
+<section class="hero page-wrap">
+  <div class="hero-copy reveal">
+    <p class="eyebrow"><span class="eyebrow-dot"></span> A better rhythm for learning</p>
+    <h1>Make your social<br>time <em>mean more.</em></h1>
+    <p class="hero-lede">EduConnect brings your study community, useful resources and mindful screen-time reflection into one calm place.</p>
+    <div class="hero-actions"><a class="button button-primary button-large" href="{{ url_for('register') }}">Create your student account <i class="fa-solid fa-arrow-right"></i></a><a class="text-link" href="{{ url_for('login') }}">Already a member? Log in</a></div>
+    <div class="hero-proof"><div class="mini-avatars"><span>A</span><span>J</span><span>M</span></div><p>Learn together, at your own pace.</p></div>
+  </div>
+  <div class="hero-art" aria-label="A preview of a student learning dashboard">
+    <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+    <div class="preview-window">
+      <div class="preview-top"><span class="window-dots"><i></i><i></i><i></i></span><span>MY LEARNING WEEK</span><i class="fa-solid fa-ellipsis"></i></div>
+      <div class="preview-greeting"><div><small>MONDAY, OCTOBER 14</small><h2>A good week starts here.</h2></div><span class="weather-icon"><i class="fa-regular fa-sun"></i></span></div>
+      <div class="preview-stats"><div><span class="stat-icon blue"><i class="fa-solid fa-book-open"></i></span><small>STUDY GOALS</small><strong>4 <small>of 6</small></strong></div><div><span class="stat-icon coral"><i class="fa-solid fa-hourglass-half"></i></span><small>MINDFUL MINUTES</small><strong>82 <small>this week</small></strong></div></div>
+      <div class="preview-chart"><div class="chart-heading"><span>Time, with intention</span><small>THIS WEEK</small></div><div class="mini-bars"><i style="height:42%"></i><i style="height:69%"></i><i style="height:51%"></i><i style="height:87%"></i><i style="height:61%"></i><i style="height:74%"></i><i style="height:36%"></i></div><div class="weekday-labels"><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span></div></div>
+      <div class="preview-note"><span><i class="fa-solid fa-sparkles"></i></span><p><strong>A small win</strong><br>You kept your study plan yesterday.</p><i class="fa-solid fa-arrow-up-right-from-square"></i></div>
+    </div>
+    <div class="floating-tag tag-community"><span class="tag-icon"><i class="fa-solid fa-people-group"></i></span><span><b>Study community</b><small>Ideas move forward</small></span></div>
+    <div class="floating-tag tag-balance"><span class="balance-ring">72%</span><span><b>Your week, your way</b><small>Personal reflection</small></span></div>
+  </div>
+</section>
+<section class="intro-band" id="approach"><div class="page-wrap intro-inner"><span class="section-index">01 / THE IDEA</span><div><h2>Social platforms are part of student life.<br><em>Let's make room for the useful parts.</em></h2><p>EduConnect supports peer learning and helps students notice their own habits. It doesn't monitor devices or make claims about grades. Your reflections are yours alone.</p></div><a class="round-link" href="{{ url_for('register') }}" aria-label="Get started"><i class="fa-solid fa-arrow-down"></i></a></div></section>
+<section class="features-section page-wrap" id="features"><div class="section-heading"><div><p class="eyebrow">A thoughtful toolkit</p><h2>Everything for a more<br><em>connected study routine.</em></h2></div><p>Useful structure, without trying to do the learning for you.</p></div>
+  <div class="feature-grid">
+    <article class="feature-card feature-blue"><span class="feature-number">01</span><span class="feature-icon"><i class="fa-solid fa-folder-open"></i></span><h3>Share knowledge</h3><p>Find course materials, exchange notes and keep useful resources close to the group.</p><a href="{{ url_for('register') }}">Explore resources <i class="fa-solid fa-arrow-right"></i></a></article>
+    <article class="feature-card feature-lilac"><span class="feature-number">02</span><span class="feature-icon"><i class="fa-regular fa-comments"></i></span><h3>Ask out loud</h3><p>Bring questions to a focused academic forum and learn from your classmates and teachers.</p><a href="{{ url_for('register') }}">Visit the forum <i class="fa-solid fa-arrow-right"></i></a></article>
+    <article class="feature-card feature-yellow"><span class="feature-number">03</span><span class="feature-icon"><i class="fa-solid fa-chart-simple"></i></span><h3>Notice your habits</h3><p>Record social media use voluntarily and compare your own patterns over time.</p><a href="{{ url_for('register') }}">See your insights <i class="fa-solid fa-arrow-right"></i></a></article>
+  </div>
+</section>
+<section class="closing-band"><div class="page-wrap closing-inner"><div><p class="eyebrow">Your next good study session</p><h2>Starts with a little<br><em>more intention.</em></h2></div><a class="button button-light button-large" href="{{ url_for('register') }}">Join the learning community <i class="fa-solid fa-arrow-right"></i></a><span class="closing-mark">E.</span></div></section>
+{% endblock %}

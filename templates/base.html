@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f8fb">
+  <title>{% block title %}EduConnect{% endblock %} · EduConnect</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('home') }}"><span class="brand-mark"><i class="fa-solid fa-book-open"></i></span><span>edu<span class="brand-accent">connect</span></span></a>
+    {% if current_user.is_authenticated %}
+      <button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false"><i class="fa-solid fa-bars"></i></button>
+      <nav class="main-nav" aria-label="Main navigation">
+        {% if current_user.role == 'student' %}
+          <a href="{{ url_for('dashboard') }}">Overview</a><a href="{{ url_for('materials') }}">Materials</a><a href="{{ url_for('discussions') }}">Forum</a><a href="{{ url_for('planner') }}">Planner</a><a href="{{ url_for('usage') }}">Usage</a><a href="{{ url_for('reports') }}">Reports</a>
+        {% elif current_user.role == 'teacher' %}
+          <a href="{{ url_for('teacher_dashboard') }}">Teaching space</a><a href="{{ url_for('materials') }}">Materials</a><a href="{{ url_for('discussions') }}">Forum</a>
+        {% else %}
+          <a href="{{ url_for('admin_dashboard') }}">Administration</a><a href="{{ url_for('materials') }}">Materials</a><a href="{{ url_for('discussions') }}">Forum</a>
+        {% endif %}
+      </nav>
+      <div class="account-chip"><span class="avatar">{{ current_user.name[:1]|upper }}</span><span class="account-name">{{ current_user.name.split(' ')[0] }}</span><form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="icon-button" type="submit" aria-label="Sign out" title="Sign out"><i class="fa-solid fa-arrow-right-from-bracket"></i></button></form></div>
+    {% else %}
+      <nav class="main-nav public-nav" aria-label="Main navigation"><a href="{{ url_for('home') }}#approach">Our approach</a><a href="{{ url_for('home') }}#features">Features</a></nav>
+      <div class="public-actions"><a class="button button-quiet" href="{{ url_for('login') }}">Log in</a><a class="button button-primary" href="{{ url_for('register') }}">Join EduConnect <i class="fa-solid fa-arrow-right"></i></a></div>
+    {% endif %}
+  </header>
+  <main>
+    <div class="flash-stack" aria-live="polite">
+      {% for category, message in get_flashed_messages(with_categories=true) %}<div class="flash flash-{{ category }}">{{ message }}<button type="button" aria-label="Dismiss" onclick="this.parentElement.remove()"><i class="fa-solid fa-xmark"></i></button></div>{% endfor %}
+    </div>
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer"><span>EduConnect · Learn with intention.</span><span>Self-reported insights. Your data stays yours.</span></footer>
+  <script>
+    const navToggle = document.querySelector('.nav-toggle');
+    navToggle?.addEventListener('click', () => {
+      const nav = document.querySelector('.main-nav');
+      const isOpen = navToggle.getAttribute('aria-expanded') === 'true';
+      navToggle.setAttribute('aria-expanded', String(!isOpen));
+      nav.classList.toggle('is-open', !isOpen);
+    });
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
