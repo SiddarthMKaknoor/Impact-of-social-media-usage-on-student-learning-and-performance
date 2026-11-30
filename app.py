@@ -1,16 +1,20 @@
 import os
 import secrets
 import hashlib
+import io
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, send_from_directory, url_for
 from flask_login import LoginManager, current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import func
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from models import APIToken, AcademicRecord, Announcement, AppUsageCategory, Assignment, AssignmentSubmission, AuditLog, ConsentRecord, Course, Discussion, Enrollment, MaterialAccess, Notification, ParentProfile, ParentStudentRelationship, Quiz, QuizResult, Reply, Report, ScreenTimeRecord, StudyGoal, StudyMaterial, StudySession, StudyTask, TeacherProfile, UsageRecord, User, db, utc_now
 
@@ -332,6 +336,11 @@ def register_routes(app, csrf):
         announcements = Announcement.query.filter(Announcement.course_id.in_(course_ids)).order_by(Announcement.created_at.desc()).limit(4).all() if course_ids else []
         discussions = Discussion.query.filter_by(status="active").order_by(Discussion.created_at.desc()).limit(4).all()
         usage_total = db.session.query(func.coalesce(func.sum(UsageRecord.minutes), 0)).filter_by(user_id=current_user.id, recorded_on=today).scalar()
+        synced_usage_total = db.session.query(func.coalesce(func.sum(ScreenTimeRecord.minutes), 0)).filter(
+            ScreenTimeRecord.student_id == current_user.id,
+            ScreenTimeRecord.recorded_on == today,
+        ).scalar()
+        usage_total = max(usage_total, synced_usage_total)
         enrolled_ids = {enrollment.course_id for enrollment in current_user.enrollments}
         pending_links = ParentStudentRelationship.query.filter_by(student_id=current_user.id,
                                                                   status="pending").all()
@@ -364,9 +373,26 @@ def register_routes(app, csrf):
             ParentStudentRelationship.created_at.desc()).all()
         linked_students = [relationship.student for relationship in relationships if relationship.status == "approved"]
         child_usage = {}
+        child_summaries = {}
         for relationship in relationships:
             if relationship.status != "approved":
                 continue
+            start = date.today() - timedelta(days=6)
+            study_minutes = db.session.query(func.coalesce(func.sum(StudySession.minutes), 0)).filter(
+                StudySession.user_id == relationship.student_id,
+                StudySession.studied_on >= start,
+                StudySession.studied_on <= date.today(),
+            ).scalar()
+            course_ids = [enrollment.course_id for enrollment in relationship.student.enrollments]
+            submissions = AssignmentSubmission.query.join(Assignment).filter(
+                AssignmentSubmission.student_id == relationship.student_id,
+                Assignment.course_id.in_(course_ids),
+            ).all() if course_ids else []
+            submitted_count = sum(1 for submission in submissions
+                                  if submission.status in {"submitted", "graded"})
+            quiz_results = QuizResult.query.filter_by(student_id=relationship.student_id).all()
+            quiz_average = (sum(result.marks for result in quiz_results) /
+                            len(quiz_results)) if quiz_results else None
             parent_consent = ConsentRecord.query.filter_by(
                 student_id=relationship.student_id,
                 consent_type="parent_usage_access",
@@ -376,8 +402,15 @@ def register_routes(app, csrf):
                 child_usage[relationship.student_id] = ScreenTimeRecord.query.filter_by(
                     student_id=relationship.student_id).order_by(
                         ScreenTimeRecord.recorded_on.desc()).limit(7).all()
+            child_summaries[relationship.student_id] = {
+                "study_minutes": study_minutes,
+                "submitted": submitted_count,
+                "assignments": len(submissions),
+                "quiz_average": quiz_average,
+            }
         return render_template("parent.html", relationships=relationships,
-                               linked_students=linked_students, child_usage=child_usage)
+                               linked_students=linked_students, child_usage=child_usage,
+                               child_summaries=child_summaries)
 
     @app.post("/relationships/<int:relationship_id>/<decision>")
     @role_required("student")
@@ -534,6 +567,29 @@ def register_routes(app, csrf):
     @role_required("student")
     def planner():
         if request.method == "POST":
+            if request.form.get("action") == "goal":
+                subject = request.form.get("subject", "").strip()
+                target_minutes = request.form.get("target_minutes", type=int)
+                goal_date = request.form.get("goal_date", "")
+                try:
+                    parsed_goal_date = date.fromisoformat(goal_date)
+                    if not subject or target_minutes is None or not 1 <= target_minutes <= 1440:
+                        raise ValueError
+                    goal = StudyGoal.query.filter_by(student_id=current_user.id,
+                                                     subject=subject,
+                                                     goal_date=parsed_goal_date).first()
+                    if goal:
+                        goal.target_minutes = target_minutes
+                    else:
+                        db.session.add(StudyGoal(student_id=current_user.id, subject=subject,
+                                                 target_minutes=target_minutes,
+                                                 goal_date=parsed_goal_date))
+                    db.session.commit()
+                    flash("Daily study goal saved.", "success")
+                    return redirect(url_for("planner"))
+                except ValueError:
+                    flash("Enter a subject and a valid daily study target.", "error")
+
             title = request.form.get("title", "").strip()
             subject = request.form.get("subject", "").strip()
             due_date = request.form.get("due_date", "")
@@ -550,7 +606,32 @@ def register_routes(app, csrf):
             except ValueError:
                 flash("Enter a task, subject and valid study date.", "error")
         tasks = StudyTask.query.filter_by(user_id=current_user.id).order_by(StudyTask.completed, StudyTask.due_date).all()
-        return render_template("planner.html", tasks=tasks)
+        today = date.today()
+        goals = StudyGoal.query.filter_by(student_id=current_user.id, goal_date=today).all()
+        completed_today = db.session.query(func.coalesce(func.sum(StudySession.minutes), 0)).filter(
+            StudySession.user_id == current_user.id,
+            StudySession.studied_on == today,
+        ).scalar()
+        today_sessions = StudySession.query.filter_by(user_id=current_user.id,
+                                                      studied_on=today).order_by(
+                                                          StudySession.created_at.desc()).limit(10).all()
+        return render_template("planner.html", tasks=tasks, goals=goals,
+                               completed_today=completed_today,
+                               today_sessions=today_sessions)
+
+    @app.post("/focus/complete")
+    @role_required("student")
+    def complete_focus_session():
+        subject = request.form.get("subject", "").strip()
+        minutes = request.form.get("minutes", type=int)
+        if not subject or minutes is None or not 1 <= minutes <= 1440:
+            flash("Enter a subject and a valid focus duration.", "error")
+            return redirect(url_for("planner"))
+        db.session.add(StudySession(user_id=current_user.id, studied_on=date.today(),
+                                    minutes=minutes))
+        db.session.commit()
+        flash(f"{minutes}-minute focus session recorded.", "success")
+        return redirect(url_for("planner"))
 
     @app.post("/planner/<int:task_id>/toggle")
     @role_required("student")
@@ -572,6 +653,26 @@ def register_routes(app, csrf):
     @role_required("student")
     def usage():
         if request.method == "POST":
+            consent_action = request.form.get("consent_action")
+            if consent_action in {"android_usage_tracking", "teacher_usage_access",
+                                  "parent_usage_access"}:
+                granted = request.form.get("granted") == "yes"
+                record = ConsentRecord.query.filter_by(
+                    student_id=current_user.id,
+                    consent_type=consent_action,
+                ).order_by(ConsentRecord.id.desc()).first()
+                if not record:
+                    record = ConsentRecord(student_id=current_user.id,
+                                           consent_type=consent_action)
+                record.granted = granted
+                record.granted_at = utc_now() if granted else record.granted_at
+                record.revoked_at = utc_now() if not granted else None
+                record.details = "Consent managed from the EduConnect privacy settings."
+                db.session.add(record)
+                db.session.commit()
+                flash("Usage-sharing consent updated.", "success")
+                return redirect(url_for("usage"))
+
             platform = request.form.get("platform", "").strip()
             purpose = request.form.get("purpose", "").strip()
             category = request.form.get("category", "")
@@ -594,8 +695,15 @@ def register_routes(app, csrf):
         consent = ConsentRecord.query.filter_by(student_id=current_user.id,
                                                 consent_type="android_usage_tracking").order_by(
                                                     ConsentRecord.id.desc()).first()
+        consent_types = {}
+        for consent_type in ("android_usage_tracking", "teacher_usage_access",
+                             "parent_usage_access"):
+            consent_types[consent_type] = ConsentRecord.query.filter_by(
+                student_id=current_user.id,
+                consent_type=consent_type,
+            ).order_by(ConsentRecord.id.desc()).first()
         return render_template("usage.html", entries=entries, synced_entries=synced_entries,
-                               tracking_consent=consent)
+                               tracking_consent=consent, consent_types=consent_types)
 
     @app.route("/reports", methods=["GET", "POST"])
     @role_required("student")
@@ -661,6 +769,116 @@ def register_routes(app, csrf):
                   "discussion_participation": discussion_participation}
         return render_template("reports.html", chart_data=chart_data, totals=totals, records=records)
 
+    @app.get("/reports/pdf")
+    @login_required
+    def pdf_report():
+        target_id = request.args.get("student_id", type=int)
+        if current_user.role == "student":
+            student = current_user
+        else:
+            if not target_id:
+                abort(400)
+            student = db.session.get(User, target_id)
+            if not student or student.role != "student":
+                abort(404)
+            if current_user.role == "teacher":
+                course_ids = [course.id for course in
+                              Course.query.filter_by(teacher_id=current_user.id).all()]
+                authorized = Enrollment.query.filter(
+                    Enrollment.course_id.in_(course_ids),
+                    Enrollment.user_id == student.id,
+                ).first() if course_ids else None
+                consent = ConsentRecord.query.filter_by(
+                    student_id=student.id,
+                    consent_type="teacher_usage_access",
+                    granted=True,
+                ).first()
+                if not authorized or not consent:
+                    abort(403)
+            elif current_user.role == "parent":
+                relationship = ParentStudentRelationship.query.filter_by(
+                    parent_id=current_user.id,
+                    student_id=student.id,
+                    status="approved",
+                ).first()
+                consent = ConsentRecord.query.filter_by(
+                    student_id=student.id,
+                    consent_type="parent_usage_access",
+                    granted=True,
+                ).first()
+                if not relationship or not consent:
+                    abort(403)
+            else:
+                abort(403)
+
+        start = date.today() - timedelta(days=6)
+        screen_rows = ScreenTimeRecord.query.filter(
+            ScreenTimeRecord.student_id == student.id,
+            ScreenTimeRecord.recorded_on >= start,
+        ).all()
+        study_minutes = db.session.query(func.coalesce(func.sum(StudySession.minutes), 0)).filter(
+            StudySession.user_id == student.id,
+            StudySession.studied_on >= start,
+        ).scalar()
+        submissions = AssignmentSubmission.query.join(Assignment).filter(
+            AssignmentSubmission.student_id == student.id,
+        ).all()
+        submitted = sum(1 for submission in submissions
+                        if submission.status in {"submitted", "graded"})
+        quiz_results = QuizResult.query.filter_by(student_id=student.id).all()
+        quiz_average = (sum(result.marks for result in quiz_results) /
+                        len(quiz_results)) if quiz_results else None
+
+        output = io.BytesIO()
+        document = SimpleDocTemplate(output, pagesize=A4)
+        styles = getSampleStyleSheet()
+        story = [
+            Paragraph("EduConnect Student Progress Report", styles["Title"]),
+            Spacer(1, 12),
+            Paragraph(f"<b>Student:</b> {student.name}", styles["BodyText"]),
+            Paragraph(f"<b>Student ID:</b> {student.student_id or 'Unavailable'}", styles["BodyText"]),
+            Paragraph(f"<b>Reporting period:</b> {start.isoformat()} to {date.today().isoformat()}",
+                      styles["BodyText"]),
+            Spacer(1, 12),
+        ]
+        if screen_rows:
+            screen_total = sum(row.minutes for row in screen_rows)
+            educational = sum(row.minutes for row in screen_rows
+                              if row.category in {"educational", "productivity"})
+            recreational = sum(row.minutes for row in screen_rows
+                               if row.category in {"social_media", "entertainment"})
+            story.append(Paragraph(
+                f"<b>Synchronized screen time:</b> {screen_total} minutes; "
+                f"educational/productivity {educational} minutes; "
+                f"recreational {recreational} minutes.",
+                styles["BodyText"],
+            ))
+            story.append(Paragraph(
+                "Screen-time data is an observation and is not proof of academic performance.",
+                styles["BodyText"],
+            ))
+        else:
+            story.append(Paragraph(
+                "<b>Screen-time data:</b> Unavailable or not authorized for this reporting period.",
+                styles["BodyText"],
+            ))
+        story.append(Paragraph(f"<b>Completed focus/study minutes:</b> {study_minutes}",
+                               styles["BodyText"]))
+        story.append(Paragraph(
+            f"<b>Assignments:</b> {submitted} submitted or graded out of {len(submissions)}.",
+            styles["BodyText"],
+        ))
+        if quiz_average is not None:
+            story.append(Paragraph(f"<b>Quiz average:</b> {quiz_average:.1f}",
+                                   styles["BodyText"]))
+        else:
+            story.append(Paragraph("<b>Quiz average:</b> No recorded quiz results.",
+                                   styles["BodyText"]))
+        document.build(story)
+        output.seek(0)
+        return send_file(output, mimetype="application/pdf", as_attachment=True,
+                         download_name=f"educonnect-{student.id}-report.pdf")
+
     @app.route("/teacher", methods=["GET", "POST"])
     @role_required("teacher")
     def teacher_dashboard():
@@ -682,7 +900,180 @@ def register_routes(app, csrf):
                 return redirect(url_for("teacher_dashboard"))
         announcements = Announcement.query.filter(Announcement.author_id == current_user.id).order_by(Announcement.created_at.desc()).limit(8).all()
         questions = Discussion.query.filter_by(status="active").order_by(Discussion.created_at.desc()).limit(8).all()
-        return render_template("teacher.html", courses=courses, announcements=announcements, discussions=questions)
+        student_summaries = {}
+        for course in courses:
+            for enrollment in course.enrollments:
+                student = enrollment.user
+                consent = ConsentRecord.query.filter_by(
+                    student_id=student.id,
+                    consent_type="teacher_usage_access",
+                    granted=True,
+                ).first()
+                screen_rows = ScreenTimeRecord.query.filter_by(
+                    student_id=student.id).order_by(
+                        ScreenTimeRecord.recorded_on.desc()).limit(7).all() if consent else []
+                study_minutes = db.session.query(func.coalesce(func.sum(StudySession.minutes), 0)).filter(
+                    StudySession.user_id == student.id,
+                    StudySession.studied_on >= date.today() - timedelta(days=6),
+                ).scalar()
+                student_summaries.setdefault(student.id, {
+                    "student": student,
+                    "screen_rows": screen_rows,
+                    "study_minutes": study_minutes,
+                })
+        return render_template("teacher.html", courses=courses, announcements=announcements,
+                               discussions=questions, student_summaries=student_summaries)
+
+    @app.route("/assignments", methods=["GET", "POST"])
+    @login_required
+    def assignments():
+        if request.method == "POST":
+            if current_user.role != "teacher":
+                abort(403)
+            action = request.form.get("action")
+            course_id = request.form.get("course_id", type=int)
+            course = db.session.get(Course, course_id) if course_id else None
+            if not course or not can_manage_course(course):
+                abort(403)
+
+            if action == "create":
+                title = request.form.get("title", "").strip()
+                instructions = request.form.get("instructions", "").strip()
+                due_date = request.form.get("due_date", "")
+                max_marks = request.form.get("max_marks", type=float)
+                try:
+                    parsed_due_date = date.fromisoformat(due_date)
+                    if not title or max_marks is None or max_marks <= 0:
+                        raise ValueError
+                except ValueError:
+                    flash("Enter a valid title, due date and maximum mark.", "error")
+                    return redirect(url_for("assignments"))
+
+                assignment = Assignment(course_id=course.id, teacher_id=current_user.id,
+                                        title=title, instructions=instructions,
+                                        due_date=parsed_due_date, max_marks=max_marks)
+                db.session.add(assignment)
+                db.session.flush()
+                for enrollment in Enrollment.query.filter_by(course_id=course.id).all():
+                    db.session.add(AssignmentSubmission(assignment_id=assignment.id,
+                                                        student_id=enrollment.user_id,
+                                                        status="pending"))
+                db.session.commit()
+                flash("Assignment created for enrolled students.", "success")
+                return redirect(url_for("assignments"))
+
+            if action == "grade":
+                submission = db.session.get(AssignmentSubmission,
+                                            request.form.get("submission_id", type=int))
+                marks = request.form.get("marks", type=float)
+                feedback = request.form.get("feedback", "").strip()
+                if not submission:
+                    abort(404)
+                assignment = db.session.get(Assignment, submission.assignment_id)
+                managed_course = db.session.get(Course, assignment.course_id)
+                if not can_manage_course(managed_course):
+                    abort(403)
+                if marks is None or marks < 0 or marks > assignment.max_marks:
+                    flash("Enter marks within the assignment maximum.", "error")
+                    return redirect(url_for("assignments"))
+                submission.marks = marks
+                submission.feedback = feedback
+                db.session.commit()
+                flash("Submission marks saved.", "success")
+                return redirect(url_for("assignments"))
+
+        if current_user.role == "student":
+            course_ids = [enrollment.course_id for enrollment in current_user.enrollments]
+            submissions = AssignmentSubmission.query.join(Assignment).filter(
+                Assignment.course_id.in_(course_ids),
+                AssignmentSubmission.student_id == current_user.id,
+            ).order_by(Assignment.due_date).all() if course_ids else []
+            quizzes = Quiz.query.filter(Quiz.course_id.in_(course_ids)).order_by(
+                Quiz.quiz_date.desc()).all() if course_ids else []
+            quiz_results = {result.quiz_id: result for result in
+                            QuizResult.query.filter_by(student_id=current_user.id).all()}
+            return render_template("assignments.html", submissions=submissions,
+                                   quizzes=quizzes, quiz_results=quiz_results)
+
+        if current_user.role == "teacher":
+            courses = Course.query.filter_by(teacher_id=current_user.id).order_by(Course.name).all()
+            course_ids = [course.id for course in courses]
+            assignments = Assignment.query.filter(Assignment.course_id.in_(course_ids)).order_by(
+                Assignment.due_date.desc()).all() if course_ids else []
+            submissions = AssignmentSubmission.query.join(Assignment).filter(
+                Assignment.course_id.in_(course_ids)).order_by(
+                    AssignmentSubmission.submitted_at.desc()).all() if course_ids else []
+            quizzes = Quiz.query.filter(Quiz.course_id.in_(course_ids)).order_by(
+                Quiz.quiz_date.desc()).all() if course_ids else []
+            quiz_results = QuizResult.query.join(Quiz).filter(
+                Quiz.course_id.in_(course_ids)).all() if course_ids else []
+            return render_template("assignments.html", courses=courses,
+                                   assignments=assignments, submissions=submissions,
+                                   quizzes=quizzes, quiz_results=quiz_results)
+
+        abort(403)
+
+    @app.post("/assignments/<int:submission_id>/submit")
+    @role_required("student")
+    def submit_assignment(submission_id):
+        submission = db.session.get(AssignmentSubmission, submission_id)
+        if not submission or submission.student_id != current_user.id:
+            abort(403)
+        submission.submitted_at = utc_now()
+        submission.status = "submitted"
+        db.session.commit()
+        flash("Assignment marked as submitted.", "success")
+        return redirect(url_for("assignments"))
+
+    @app.post("/quizzes")
+    @role_required("teacher")
+    def create_quiz():
+        course_id = request.form.get("course_id", type=int)
+        course = db.session.get(Course, course_id) if course_id else None
+        if not course or not can_manage_course(course):
+            abort(403)
+        title = request.form.get("title", "").strip()
+        quiz_date = request.form.get("quiz_date", "")
+        max_marks = request.form.get("max_marks", type=float)
+        try:
+            parsed_quiz_date = date.fromisoformat(quiz_date)
+            if not title or max_marks is None or max_marks <= 0:
+                raise ValueError
+        except ValueError:
+            flash("Enter a valid quiz title, date and maximum mark.", "error")
+            return redirect(url_for("assignments"))
+        db.session.add(Quiz(course_id=course.id, teacher_id=current_user.id, title=title,
+                            quiz_date=parsed_quiz_date, max_marks=max_marks))
+        db.session.commit()
+        flash("Quiz created.", "success")
+        return redirect(url_for("assignments"))
+
+    @app.post("/quizzes/<int:quiz_id>/result")
+    @role_required("teacher")
+    def record_quiz_result(quiz_id):
+        quiz = db.session.get(Quiz, quiz_id)
+        if not quiz:
+            abort(404)
+        course = db.session.get(Course, quiz.course_id)
+        if not can_manage_course(course):
+            abort(403)
+        student_id = request.form.get("student_id", type=int)
+        marks = request.form.get("marks", type=float)
+        enrolled = Enrollment.query.filter_by(course_id=course.id, user_id=student_id).first()
+        if not enrolled or marks is None or marks < 0 or marks > quiz.max_marks:
+            flash("Choose an enrolled student and valid marks.", "error")
+            return redirect(url_for("assignments"))
+        result = QuizResult.query.filter_by(quiz_id=quiz.id, student_id=student_id).first()
+        if not result:
+            result = QuizResult(quiz_id=quiz.id, student_id=student_id,
+                                recorded_by=current_user.id)
+            db.session.add(result)
+        result.marks = marks
+        result.recorded_by = current_user.id
+        result.recorded_at = utc_now()
+        db.session.commit()
+        flash("Quiz result saved.", "success")
+        return redirect(url_for("assignments"))
 
     @app.route("/admin", methods=["GET", "POST"])
     @role_required("admin")

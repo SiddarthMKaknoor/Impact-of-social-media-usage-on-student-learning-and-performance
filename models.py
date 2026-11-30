@@ -254,6 +254,10 @@ class Assignment(db.Model):
     due_date = db.Column(db.Date, nullable=False)
     max_marks = db.Column(db.Float, nullable=False, default=100)
     created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    course = db.relationship("Course", foreign_keys=[course_id])
+    teacher = db.relationship("User", foreign_keys=[teacher_id])
+    submissions = db.relationship("AssignmentSubmission", back_populates="assignment",
+                                  cascade="all, delete-orphan")
 
 
 class AssignmentSubmission(db.Model):
@@ -264,6 +268,8 @@ class AssignmentSubmission(db.Model):
     status = db.Column(db.String(20), nullable=False, default="pending")
     marks = db.Column(db.Float)
     feedback = db.Column(db.Text, default="")
+    assignment = db.relationship("Assignment", back_populates="submissions")
+    student = db.relationship("User", foreign_keys=[student_id])
     __table_args__ = (db.UniqueConstraint("assignment_id", "student_id", name="uq_assignment_submission"),)
 
 
@@ -275,6 +281,10 @@ class Quiz(db.Model):
     max_marks = db.Column(db.Float, nullable=False, default=100)
     quiz_date = db.Column(db.Date, nullable=False)
     created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    course = db.relationship("Course", foreign_keys=[course_id])
+    teacher = db.relationship("User", foreign_keys=[teacher_id])
+    results = db.relationship("QuizResult", back_populates="quiz",
+                              cascade="all, delete-orphan")
 
 
 class QuizResult(db.Model):
@@ -284,6 +294,9 @@ class QuizResult(db.Model):
     marks = db.Column(db.Float, nullable=False)
     recorded_by = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
     recorded_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    quiz = db.relationship("Quiz", back_populates="results")
+    student = db.relationship("User", foreign_keys=[student_id])
+    recorder = db.relationship("User", foreign_keys=[recorded_by])
     __table_args__ = (db.UniqueConstraint("quiz_id", "student_id", name="uq_quiz_result"),)
 
 

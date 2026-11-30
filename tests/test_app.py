@@ -6,7 +6,7 @@ import tempfile
 from werkzeug.security import generate_password_hash
 
 from app import create_app
-from models import Announcement, ConsentRecord, Course, Discussion, MaterialAccess, ParentStudentRelationship, Report, ScreenTimeRecord, StudySession, StudyTask, StudyMaterial, TeacherProfile, UsageRecord, User, db
+from models import Announcement, Assignment, AssignmentSubmission, ConsentRecord, Course, Discussion, Enrollment, MaterialAccess, ParentStudentRelationship, Quiz, QuizResult, Report, ScreenTimeRecord, StudyGoal, StudySession, StudyTask, StudyMaterial, TeacherProfile, UsageRecord, User, db
 
 
 class EduConnectTestCase(unittest.TestCase):
@@ -219,6 +219,33 @@ class EduConnectTestCase(unittest.TestCase):
         }, follow_redirects=True)
         self.assertIn(b"awaiting administrator verification", login.data)
 
+    def test_pdf_report_is_generated_for_student(self):
+        self.register_student()
+        response = self.client.get("/reports/pdf")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertTrue(response.data.startswith(b"%PDF"))
+
+    def test_study_goal_and_focus_session_are_saved_for_student(self):
+        self.register_student()
+        goal = self.client.post("/planner", data={
+            "action": "goal",
+            "subject": "Biology",
+            "target_minutes": "60",
+            "goal_date": date.today().isoformat(),
+        })
+        self.assertEqual(goal.status_code, 302)
+        focus = self.client.post("/focus/complete", data={
+            "subject": "Biology",
+            "minutes": "25",
+        })
+        self.assertEqual(focus.status_code, 302)
+        with self.app.app_context():
+            self.assertEqual(StudyGoal.query.one().target_minutes, 60)
+            session = StudySession.query.one()
+            self.assertEqual(session.minutes, 25)
+            self.assertEqual(session.studied_on, date.today())
+
     def test_android_api_requires_consent_and_syncs_usage(self):
         self.register_student()
         login = self.client.post("/api/auth/login", json={
@@ -278,6 +305,72 @@ class EduConnectTestCase(unittest.TestCase):
             relationship = db.session.get(ParentStudentRelationship, relationship_id)
             self.assertEqual(relationship.status, "approved")
             self.assertEqual(student_id, relationship.student_id)
+
+    def test_teacher_assignment_submission_quiz_and_marks(self):
+        student_id = self.add_user("student@example.test", "student")
+        with self.app.app_context():
+            db.session.get(User, student_id).student_id = "S-100"
+            teacher_id = self.add_user("teacher@example.test", "teacher")
+            with self.app.app_context():
+                pass
+        with self.app.app_context():
+            teacher = User.query.filter_by(email="teacher@example.test").one()
+            db.session.add(TeacherProfile(user_id=teacher.id, institution="Demo College",
+                                          teacher_id="T-100", department="Science",
+                                          subjects_handled="Biology", verified=True))
+            course = Course(name="Biology", code="BIO-201", teacher_id=teacher.id)
+            db.session.add(course)
+            db.session.flush()
+            db.session.add(Enrollment(user_id=student_id, course_id=course.id))
+            db.session.commit()
+            course_id = course.id
+
+        self.client.post("/login", data={
+            "email": "teacher@example.test", "password": "AccountPass123"
+        })
+        response = self.client.post("/assignments", data={
+            "action": "create",
+            "course_id": str(course_id),
+            "title": "Chapter review",
+            "instructions": "Complete the review questions.",
+            "due_date": date.today().isoformat(),
+            "max_marks": "100",
+        })
+        self.assertEqual(response.status_code, 302)
+        with self.app.app_context():
+            assignment = Assignment.query.one()
+            submission = AssignmentSubmission.query.one()
+            self.assertEqual(submission.status, "pending")
+            assignment_id = assignment.id
+            submission_id = submission.id
+            quiz_response = self.client.post("/quizzes", data={
+                "course_id": str(course_id),
+                "title": "Week one quiz",
+                "quiz_date": date.today().isoformat(),
+                "max_marks": "50",
+            })
+            self.assertEqual(quiz_response.status_code, 302)
+            quiz = Quiz.query.one()
+            quiz_id = quiz.id
+
+            result_response = self.client.post(f"/quizzes/{quiz_id}/result", data={
+                "student_id": str(student_id),
+                "marks": "42",
+            })
+            self.assertEqual(result_response.status_code, 302)
+            self.assertEqual(QuizResult.query.one().marks, 42)
+
+        self.client.post("/logout")
+        self.client.post("/login", data={
+            "email": "student@example.test", "password": "AccountPass123"
+        })
+        submission_page = self.client.post(
+            f"/assignments/{submission_id}/submit"
+        )
+        self.assertEqual(submission_page.status_code, 302)
+        with self.app.app_context():
+            submission = db.session.get(AssignmentSubmission, submission_id)
+            self.assertEqual(submission.status, "submitted")
 
 
 if __name__ == "__main__":

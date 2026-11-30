@@ -1,0 +1,90 @@
+{% extends 'base.html' %}
+{% block title %}Assignments and quizzes{% endblock %}
+{% block content %}
+<section class="page-wrap content-page">
+  <div class="page-heading">
+    <div><p class="eyebrow">ACADEMIC WORK</p><h1>Assignments <em>& quizzes.</em></h1><p>Track course work and teacher-recorded results.</p></div>
+  </div>
+
+  {% if current_user.role == 'student' %}
+  <div class="dashboard-grid">
+    <section class="panel">
+      <div class="panel-heading"><div><p class="eyebrow">ASSIGNMENTS</p><h2>Your submissions</h2></div></div>
+      {% for submission in submissions %}
+      {% set assignment = submission.assignment if submission.assignment is defined else none %}
+      <article class="course-row">
+        <span class="course-stamp">{{ assignment.course.code[:3] if assignment else 'AS' }}</span>
+        <div><h3>{{ assignment.title if assignment else 'Assignment' }}</h3><p>Due {{ assignment.due_date.strftime('%b %d, %Y') if assignment else '' }} · {{ submission.status|title }}</p>{% if submission.marks is not none %}<p><strong>{{ submission.marks }}/{{ assignment.max_marks }}</strong>{% if submission.feedback %} · {{ submission.feedback }}{% endif %}</p>{% endif %}</div>
+        {% if submission.status != 'submitted' and submission.status != 'graded' %}
+        <form method="post" action="{{ url_for('submit_assignment', submission_id=submission.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button button-primary button-small" type="submit">Mark submitted</button></form>
+        {% endif %}
+      </article>
+      {% else %}<p class="empty-state">No assignments have been assigned to your courses.</p>{% endfor %}
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><div><p class="eyebrow">QUIZZES</p><h2>Quiz results</h2></div></div>
+      {% for quiz in quizzes %}
+      {% set result = quiz_results.get(quiz.id) %}
+      <article class="course-row"><span class="course-stamp">{{ quiz.course.code[:3] }}</span><div><h3>{{ quiz.title }}</h3><p>{{ quiz.quiz_date.strftime('%b %d, %Y') }} · {{ result.marks if result else 'Result pending' }}{% if result %}/{{ quiz.max_marks }}{% endif %}</p></div></article>
+      {% else %}<p class="empty-state">No quizzes have been created for your courses.</p>{% endfor %}
+    </section>
+  </div>
+  {% elif current_user.role == 'teacher' %}
+  <div class="teacher-grid">
+    <section class="panel form-panel">
+      <p class="eyebrow">NEW ASSIGNMENT</p><h2>Create assignment</h2>
+      <form method="post" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="create">
+        <label>Course<select name="course_id" required><option value="">Choose course</option>{% for course in courses %}<option value="{{ course.id }}">{{ course.code }} · {{ course.name }}</option>{% endfor %}</select></label>
+        <label>Title<input name="title" maxlength="180" required></label>
+        <label>Instructions<textarea name="instructions" rows="3"></textarea></label>
+        <label>Due date<input name="due_date" type="date" required></label>
+        <label>Maximum marks<input name="max_marks" type="number" min="0.1" step="0.1" value="100" required></label>
+        <button class="button button-primary" type="submit">Create assignment</button>
+      </form>
+    </section>
+    <section class="panel form-panel">
+      <p class="eyebrow">NEW QUIZ</p><h2>Create quiz</h2>
+      <form method="post" action="{{ url_for('create_quiz') }}" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>Course<select name="course_id" required><option value="">Choose course</option>{% for course in courses %}<option value="{{ course.id }}">{{ course.code }} · {{ course.name }}</option>{% endfor %}</select></label>
+        <label>Title<input name="title" maxlength="180" required></label>
+        <label>Quiz date<input name="quiz_date" type="date" required></label>
+        <label>Maximum marks<input name="max_marks" type="number" min="0.1" step="0.1" value="100" required></label>
+        <button class="button button-primary" type="submit">Create quiz</button>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><div><p class="eyebrow">SUBMISSIONS</p><h2>Grade assignments</h2></div></div>
+      {% for submission in submissions %}
+      {% set assignment = submission.assignment %}
+      <article class="course-row">
+        <div><h3>{{ assignment.title }} · {{ submission.student.name }}</h3><p>{{ submission.status|title }}{% if submission.submitted_at %} · {{ submission.submitted_at.strftime('%b %d, %H:%M') }}{% endif %}</p></div>
+        <form method="post" class="form-stack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="grade"><input type="hidden" name="submission_id" value="{{ submission.id }}">
+          <label>Marks (max {{ assignment.max_marks }})<input name="marks" type="number" min="0" max="{{ assignment.max_marks }}" step="0.1" value="{{ submission.marks if submission.marks is not none else '' }}" required></label>
+          <label>Feedback<input name="feedback" maxlength="500" value="{{ submission.feedback or '' }}"></label>
+          <button class="button button-outline button-small" type="submit">Save</button>
+        </form>
+      </article>
+      {% else %}<p class="empty-state">No assignment submissions yet.</p>{% endfor %}
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><div><p class="eyebrow">QUIZ MARKS</p><h2>Record results</h2></div></div>
+      {% for quiz in quizzes %}
+      {% set course = quiz.course %}
+      <article class="course-row">
+        <div><h3>{{ quiz.title }}</h3><p>{{ course.code }} · {{ quiz.quiz_date.strftime('%b %d, %Y') }} · max {{ quiz.max_marks }}</p></div>
+        <form method="post" action="{{ url_for('record_quiz_result', quiz_id=quiz.id) }}" class="form-stack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <label>Student<select name="student_id" required><option value="">Choose student</option>{% for enrollment in course.enrollments %}<option value="{{ enrollment.user_id }}">{{ enrollment.user.name }}</option>{% endfor %}</select></label>
+          <label>Marks<input name="marks" type="number" min="0" max="{{ quiz.max_marks }}" step="0.1" required></label>
+          <button class="button button-outline button-small" type="submit">Save result</button>
+        </form>
+      </article>
+      {% else %}<p class="empty-state">Create a quiz to record student marks.</p>{% endfor %}
+    </section>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -20,6 +20,8 @@
         <span class="course-stamp">{{ relationship.student.name[:2]|upper }}</span>
         <div><h3>{{ relationship.student.name }}</h3><p>{{ relationship.student.student_id or 'Student account' }} · {{ relationship.status|title }}</p></div>
         {% if relationship.status == 'approved' %}
+          {% set summary = child_summaries.get(relationship.student_id, {}) %}
+          <div><small>Last 7 days</small><strong>{{ summary.study_minutes|default(0) }} min studied</strong><strong>{{ summary.submitted|default(0) }}/{{ summary.assignments|default(0) }} assignments submitted</strong>{% if summary.quiz_average is defined and summary.quiz_average is not none %}<strong>Quiz average {{ summary.quiz_average|round(1) }}</strong>{% endif %}</div>
           {% set usage_rows = child_usage.get(relationship.student_id, []) %}
           {% if usage_rows %}
             <div><small>Recent synced usage</small>{% for usage in usage_rows[:3] %}<strong>{{ usage.app_name }} · {{ usage.minutes }} min</strong>{% endfor %}</div>
